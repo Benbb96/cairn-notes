@@ -1,6 +1,25 @@
 use cairn_notes_format as notes;
 use std::path::Path;
 
+/// Names, sizes and mtimes of the folder's notes: cheap to poll, changes
+/// whenever Syncthing writes one.
+#[tauri::command]
+fn notes_stamp(dir: String) -> Result<String, String> {
+    let mut parts: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".md") || name.starts_with('.') { return None; }
+            let meta = e.metadata().ok()?;
+            let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+            Some(format!("{name}:{}:{mtime}", meta.len()))
+        })
+        .collect();
+    parts.sort();
+    Ok(parts.join("|"))
+}
+
 #[tauri::command]
 fn notes_list(dir: String) -> Result<notes::NotesListing, String> {
     notes::list_dir(Path::new(&dir))
@@ -57,6 +76,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
+            notes_stamp,
             notes_list,
             notes_add,
             notes_set_done,

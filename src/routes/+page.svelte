@@ -2,7 +2,7 @@
 	import GroupList from "$lib/GroupList.svelte";
 	import GroupView from "$lib/GroupView.svelte";
 	import Sheet from "$lib/Sheet.svelte";
-	import { addNotes, DEFAULT_DIR, isStale, listNotes, type NotesListing, saveDir, savedDir } from "$lib/notes";
+	import { addNotes, DEFAULT_DIR, isStale, listNotes, type NotesListing, notesStamp, saveDir, savedDir } from "$lib/notes";
 
 	let dir = $state(savedDir());
 	let listing = $state<NotesListing | null>(null);
@@ -18,8 +18,22 @@
 
 	const opened = $derived(listing?.groups.find((g) => g.file === openFile) ?? null);
 
+	const POLL_MS = 2000;
+	let stamp = "";
+
+	async function poll() {
+		if (document.visibilityState !== "visible" || unreadable) return;
+		try {
+			const next = await notesStamp(dir);
+			if (next !== stamp) await refresh();
+		} catch {
+			// The next refresh reports it.
+		}
+	}
+
 	async function refresh() {
 		try {
+			stamp = await notesStamp(dir);
 			listing = await listNotes(dir);
 			unreadable = "";
 		} catch (e) {
@@ -85,7 +99,9 @@
 		const onPop = (e: PopStateEvent) => (openFile = e.state?.file ?? null);
 		document.addEventListener("visibilitychange", onVisible);
 		window.addEventListener("popstate", onPop);
+		const timer = setInterval(poll, POLL_MS);
 		return () => {
+			clearInterval(timer);
 			document.removeEventListener("visibilitychange", onVisible);
 			window.removeEventListener("popstate", onPop);
 		};

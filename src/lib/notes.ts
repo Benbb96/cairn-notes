@@ -37,6 +37,8 @@ export function saveDir(dir: string) {
 	localStorage.setItem(DIR_KEY, dir.trim() || DEFAULT_DIR);
 }
 
+export const notesStamp = (dir: string) => invoke<string>("notes_stamp", { dir });
+
 export const listNotes = (dir: string) => invoke<NotesListing>("notes_list", { dir });
 
 /** Appends points to `file`, or creates a group titled `title` when `file` is null. Answers the file. */
