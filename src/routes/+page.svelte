@@ -2,12 +2,25 @@
 	import GroupList from "$lib/GroupList.svelte";
 	import GroupView from "$lib/GroupView.svelte";
 	import Sheet from "$lib/Sheet.svelte";
-	import { addNotes, DEFAULT_DIR, isStale, listNotes, type NotesListing, notesStamp, saveDir, savedDir } from "$lib/notes";
+	import {
+		addNotes,
+		DEFAULT_DIR,
+		isStale,
+		lastGroup,
+		listNotes,
+		type NotesListing,
+		notesStamp,
+		rememberGroup,
+		saveDir,
+		savedDir,
+		takeCaptureRequest,
+	} from "$lib/notes";
 
 	let dir = $state(savedDir());
 	let listing = $state<NotesListing | null>(null);
 	let unreadable = $state("");
 	let openFile = $state<string | null>(null);
+	let captureAt = $state(0);
 	let toast = $state("");
 	let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -62,8 +75,11 @@
 
 	// The Android back button walks the webview history: opening a group pushes an entry.
 	function openGroup(file: string) {
+		rememberGroup(file);
+		if (openFile === file) return;
+		if (openFile) history.replaceState({ file }, "");
+		else history.pushState({ file }, "");
 		openFile = file;
-		history.pushState({ file }, "");
 		window.scrollTo(0, 0);
 	}
 
@@ -77,7 +93,24 @@
 		creating = false;
 		newTitle = "";
 		let file = "";
-		if (await run(async () => (file = await addNotes(dir, null, title, [])))) openGroup(file);
+		if (await run(async () => (file = await addNotes(dir, null, title, [])))) {
+			openGroup(file);
+			captureAt = Date.now();
+		}
+	}
+
+	/** The tile: straight to the last group used, ready to type; a new group when there is none. */
+	async function capture() {
+		if (!takeCaptureRequest()) return;
+		if (!listing) await refresh();
+		const last = lastGroup();
+		const file = listing?.groups.some((g) => g.file === last) ? last : listing?.groups[0]?.file;
+		if (file) {
+			openGroup(file);
+			captureAt = Date.now();
+		} else if (listing) {
+			creating = true;
+		}
 	}
 
 	function openSettings() {
@@ -94,8 +127,8 @@
 	}
 
 	$effect(() => {
-		void refresh();
-		const onVisible = () => document.visibilityState === "visible" && void refresh();
+		void refresh().then(capture);
+		const onVisible = () => document.visibilityState === "visible" && void refresh().then(capture);
 		const onPop = (e: PopStateEvent) => (openFile = e.state?.file ?? null);
 		document.addEventListener("visibilitychange", onVisible);
 		window.addEventListener("popstate", onPop);
@@ -120,7 +153,7 @@
 			<button onclick={openSettings}>Changer de dossier</button>
 		</section>
 	{:else if opened}
-		<GroupView group={opened} {dir} onback={back} {run} />
+		<GroupView group={opened} {dir} {captureAt} onback={back} {run} />
 	{:else if listing}
 		<GroupList {listing} onopen={openGroup} oncreate={() => (creating = true)} onsettings={openSettings} />
 	{/if}

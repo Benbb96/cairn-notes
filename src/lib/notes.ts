@@ -37,6 +37,18 @@ export function saveDir(dir: string) {
 	localStorage.setItem(DIR_KEY, dir.trim() || DEFAULT_DIR);
 }
 
+const LAST_KEY = "last-group";
+
+export const lastGroup = () => localStorage.getItem(LAST_KEY);
+export const rememberGroup = (file: string) => localStorage.setItem(LAST_KEY, file);
+
+type AndroidBridge = { takeCapture(): boolean; showKeyboard(): void };
+const android = () => (window as unknown as { CairnNotesAndroid?: AndroidBridge }).CairnNotesAndroid;
+
+/** Whether the quick settings tile opened the app since the last call. */
+export const takeCaptureRequest = () => android()?.takeCapture() ?? false;
+export const showKeyboard = () => android()?.showKeyboard();
+
 export const notesStamp = (dir: string) => invoke<string>("notes_stamp", { dir });
 
 export const listNotes = (dir: string) => invoke<NotesListing>("notes_list", { dir });

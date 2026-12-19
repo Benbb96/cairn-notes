@@ -1,16 +1,19 @@
 <script lang="ts">
 	import { tick } from "svelte";
 	import Sheet from "./Sheet.svelte";
-	import { addNotes, type NoteGroup, type NoteItem, moveNote, removeNote, renameGroup, setDone, updateNote, deleteGroup } from "./notes";
+	import { addNotes, showKeyboard, type NoteGroup, type NoteItem, moveNote, removeNote, renameGroup, setDone, updateNote, deleteGroup } from "./notes";
 
 	let {
 		group,
 		dir,
+		captureAt = 0,
 		onback,
 		run,
 	}: {
 		group: NoteGroup;
 		dir: string;
+		/** Bumped to put the cursor in the composer with the keyboard up. */
+		captureAt?: number;
 		onback: () => void;
 		/** Runs a write, then rereads the folder; reports a failure itself. */
 		run: (action: () => Promise<unknown>) => Promise<boolean>;
@@ -122,6 +125,14 @@
 
 	$effect(() => {
 		void tick().then(fit);
+	});
+
+	$effect(() => {
+		if (!captureAt) return;
+		void tick().then(() => {
+			input?.focus();
+			showKeyboard();
+		});
 	});
 </script>
 
