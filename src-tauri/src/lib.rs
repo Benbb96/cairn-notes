@@ -1,80 +1,71 @@
-use serde::Serialize;
-use std::path::{Path, PathBuf};
+use cairn_notes_format as notes;
+use std::path::Path;
 
-#[derive(Serialize)]
-struct NoteFile {
-    name: String,
-    lines: usize,
+#[tauri::command]
+fn notes_list(dir: String) -> Result<notes::NotesListing, String> {
+    notes::list_dir(Path::new(&dir))
 }
 
-#[derive(Serialize)]
-struct Probe {
+/// Appends points to a group, or to a new group named `title` when `file` is none.
+#[tauri::command]
+fn notes_add(dir: String, file: Option<String>, title: String, texts: Vec<String>) -> Result<String, String> {
+    notes::add_items(Path::new(&dir), file.as_deref(), &title, &texts)
+}
+
+#[tauri::command]
+fn notes_set_done(dir: String, file: String, line: usize, raw: String, done: bool) -> Result<(), String> {
+    notes::set_done(Path::new(&dir), &file, line, &raw, done)
+}
+
+#[tauri::command]
+fn notes_remove(dir: String, file: String, line: usize, raw: String) -> Result<(), String> {
+    notes::remove_item(Path::new(&dir), &file, line, &raw)
+}
+
+#[tauri::command]
+fn notes_update(dir: String, file: String, line: usize, raw: String, text: String) -> Result<(), String> {
+    notes::update_item(Path::new(&dir), &file, line, &raw, &text)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn notes_move(
     dir: String,
-    readable: bool,
-    error: Option<String>,
-    files: Vec<NoteFile>,
-}
-
-fn notes_dir(dir: &str) -> PathBuf {
-    PathBuf::from(dir)
-}
-
-/// What the spike has to prove: the folder Syncthing shares can be listed and read.
-#[tauri::command]
-fn probe(dir: String) -> Probe {
-    let path = notes_dir(&dir);
-    match std::fs::read_dir(&path) {
-        Ok(entries) => {
-            let mut files: Vec<NoteFile> = entries
-                .flatten()
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    if name.starts_with('.') || !name.ends_with(".md") {
-                        return None;
-                    }
-                    let lines = std::fs::read_to_string(e.path()).map(|c| c.lines().count()).unwrap_or(0);
-                    Some(NoteFile { name, lines })
-                })
-                .collect();
-            files.sort_by(|a, b| b.name.cmp(&a.name));
-            Probe { dir, readable: true, error: None, files }
-        }
-        Err(e) => Probe { dir, readable: false, error: Some(e.to_string()), files: Vec::new() },
-    }
+    file: String,
+    line: usize,
+    raw: String,
+    to_file: String,
+    before_line: Option<usize>,
+    before_raw: Option<String>,
+) -> Result<(), String> {
+    let before = before_line.zip(before_raw.as_deref());
+    notes::move_item(Path::new(&dir), &file, line, &raw, &to_file, before)
 }
 
 #[tauri::command]
-fn read_note(dir: String, name: String) -> Result<String, String> {
-    std::fs::read_to_string(notes_dir(&dir).join(name)).map_err(|e| e.to_string())
+fn notes_set_group_title(dir: String, file: String, title: String) -> Result<(), String> {
+    notes::set_group_title(Path::new(&dir), &file, &title)
 }
 
-fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
-    std::fs::write(&tmp, content).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        e.to_string()
-    })
-}
-
-/// Appends a point the way Cairn writes: a temp file renamed over the note.
 #[tauri::command]
-fn append_point(dir: String, name: String, text: String) -> Result<(), String> {
-    let path = notes_dir(&dir).join(&name);
-    let mut content = std::fs::read_to_string(&path).unwrap_or_default();
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
-    }
-    content.push_str(&format!("- [ ] {}\n", text.trim()));
-    write_atomic(&path, &content)
+fn notes_delete_group(dir: String, file: String) -> Result<(), String> {
+    notes::delete_group(Path::new(&dir), &file)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![probe, read_note, append_point])
+        .invoke_handler(tauri::generate_handler![
+            notes_list,
+            notes_add,
+            notes_set_done,
+            notes_remove,
+            notes_update,
+            notes_move,
+            notes_set_group_title,
+            notes_delete_group,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

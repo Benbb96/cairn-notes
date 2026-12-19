@@ -1,0 +1,11 @@
+[package]
+name = "cairn-notes-format"
+version = "0.1.0"
+edition = "2021"
+description = "The markdown notes format shared by Cairn and its phone app"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

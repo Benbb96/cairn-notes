@@ -1,40 +1,49 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
 
-  type NoteFile = { name: string; lines: number };
-  type Probe = { dir: string; readable: boolean; error: string | null; files: NoteFile[] };
+  type NoteItem = { line: number; raw: string; text: string; detail: string; done: boolean };
+  type NoteGroup = { file: string; title: string; date: string; items: NoteItem[] };
+  type Listing = { dir: string; groups: NoteGroup[]; conflicts: string[] };
 
   const DEFAULT_DIR = "/storage/emulated/0/Documents/Notes";
   let dir = $state(localStorage.getItem("notes-dir") ?? DEFAULT_DIR);
-  let probe = $state<Probe | null>(null);
-  let opened = $state<{ name: string; content: string } | null>(null);
+  let listing = $state<Listing | null>(null);
+  let openFile = $state<string | null>(null);
   let point = $state("");
   let error = $state("");
+
+  const opened = $derived(listing?.groups.find((g) => g.file === openFile) ?? null);
 
   async function refresh() {
     error = "";
     localStorage.setItem("notes-dir", dir);
-    probe = await invoke<Probe>("probe", { dir });
-    if (opened) await open(opened.name);
-  }
-
-  async function open(name: string) {
     try {
-      opened = { name, content: await invoke<string>("read_note", { dir, name }) };
+      listing = await invoke<Listing>("notes_list", { dir });
     } catch (e) {
+      listing = null;
       error = String(e);
     }
   }
 
-  async function append() {
+  async function run(action: () => Promise<unknown>) {
+    try {
+      await action();
+    } catch (e) {
+      error = String(e);
+    }
+    await refresh();
+  }
+
+  function append() {
     if (!opened || !point.trim()) return;
-    try {
-      await invoke("append_point", { dir, name: opened.name, text: point });
-      point = "";
-      await refresh();
-    } catch (e) {
-      error = String(e);
-    }
+    const texts = [point];
+    point = "";
+    return run(() => invoke("notes_add", { dir, file: opened.file, title: "", texts }));
+  }
+
+  function toggle(item: NoteItem) {
+    if (!opened) return;
+    return run(() => invoke("notes_set_done", { dir, file: opened.file, line: item.line, raw: item.raw, done: !item.done }));
   }
 
   $effect(() => {
@@ -50,23 +59,24 @@
   <label>Dossier <input bind:value={dir} /></label>
   <button onclick={refresh}>Relire</button>
 
-  {#if probe}
-    {#if probe.readable}
-      <p class="ok">Lisible : {probe.files.length} fichier(s)</p>
-      <ul>
-        {#each probe.files as f (f.name)}
-          <li><button class="link" onclick={() => open(f.name)}>{f.name}</button> <small>{f.lines} lignes</small></li>
-        {/each}
-      </ul>
-    {:else}
-      <p class="ko">Illisible : {probe.error}</p>
-      <p>Autorisez « Accès à tous les fichiers » pour cairn-notes dans les paramètres Android, puis revenez.</p>
-    {/if}
+  {#if listing}
+    <p class="ok">{listing.groups.length} groupe(s){listing.conflicts.length ? `, ${listing.conflicts.length} copie(s) en conflit` : ""}</p>
+    <ul>
+      {#each listing.groups as g (g.file)}
+        <li><button class="link" onclick={() => (openFile = g.file)}>{g.title}</button> <small>{g.date} · {g.items.filter((i) => !i.done).length} à traiter</small></li>
+      {/each}
+    </ul>
+  {:else if error}
+    <p>Autorisez « Accès à tous les fichiers » pour cairn-notes dans les paramètres Android, puis revenez.</p>
   {/if}
 
   {#if opened}
-    <h2>{opened.name}</h2>
-    <pre>{opened.content}</pre>
+    <h2>{opened.title}</h2>
+    <ul class="items">
+      {#each opened.items.filter((i) => !i.done) as item (item.raw)}
+        <li><button class="box" aria-label="Marquer comme traité" onclick={() => toggle(item)}></button> {item.text}{#if item.detail}<small> — {item.detail}</small>{/if}</li>
+      {/each}
+    </ul>
     <form onsubmit={(e) => { e.preventDefault(); void append(); }}>
       <input bind:value={point} placeholder="Un point" />
       <button type="submit">Ajouter</button>
@@ -89,5 +99,8 @@
   .ok { color: #7fd17f; }
   .ko { color: #ff8a80; }
   ul { padding-left: 18px; }
+  .items { list-style: none; padding: 0; }
+  .items li { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; }
+  .box { flex: none; width: 18px; height: 18px; padding: 0; margin: 0; border-radius: 50%; }
   form { display: flex; flex-direction: column; gap: 6px; }
 </style>
