@@ -1,106 +1,266 @@
 <script lang="ts">
-  import { invoke } from "@tauri-apps/api/core";
+	import GroupList from "$lib/GroupList.svelte";
+	import GroupView from "$lib/GroupView.svelte";
+	import Sheet from "$lib/Sheet.svelte";
+	import { addNotes, DEFAULT_DIR, isStale, listNotes, type NotesListing, saveDir, savedDir } from "$lib/notes";
 
-  type NoteItem = { line: number; raw: string; text: string; detail: string; done: boolean };
-  type NoteGroup = { file: string; title: string; date: string; items: NoteItem[] };
-  type Listing = { dir: string; groups: NoteGroup[]; conflicts: string[] };
+	let dir = $state(savedDir());
+	let listing = $state<NotesListing | null>(null);
+	let unreadable = $state("");
+	let openFile = $state<string | null>(null);
+	let toast = $state("");
+	let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const DEFAULT_DIR = "/storage/emulated/0/Documents/Notes";
-  let dir = $state(localStorage.getItem("notes-dir") ?? DEFAULT_DIR);
-  let listing = $state<Listing | null>(null);
-  let openFile = $state<string | null>(null);
-  let point = $state("");
-  let error = $state("");
+	let creating = $state(false);
+	let newTitle = $state("");
+	let settingsOpen = $state(false);
+	let dirDraft = $state("");
 
-  const opened = $derived(listing?.groups.find((g) => g.file === openFile) ?? null);
+	const opened = $derived(listing?.groups.find((g) => g.file === openFile) ?? null);
 
-  async function refresh() {
-    error = "";
-    localStorage.setItem("notes-dir", dir);
-    try {
-      listing = await invoke<Listing>("notes_list", { dir });
-    } catch (e) {
-      listing = null;
-      error = String(e);
-    }
-  }
+	async function refresh() {
+		try {
+			listing = await listNotes(dir);
+			unreadable = "";
+		} catch (e) {
+			listing = null;
+			unreadable = String(e);
+		}
+	}
 
-  async function run(action: () => Promise<unknown>) {
-    try {
-      await action();
-    } catch (e) {
-      error = String(e);
-    }
-    await refresh();
-  }
+	function say(message: string) {
+		toast = message;
+		clearTimeout(toastTimer);
+		toastTimer = setTimeout(() => (toast = ""), 3500);
+	}
 
-  function append() {
-    if (!opened || !point.trim()) return;
-    const texts = [point];
-    point = "";
-    return run(() => invoke("notes_add", { dir, file: opened.file, title: "", texts }));
-  }
+	async function run(action: () => Promise<unknown>): Promise<boolean> {
+		let ok = true;
+		try {
+			await action();
+		} catch (e) {
+			ok = false;
+			say(isStale(e) ? "La note a changé ailleurs : elle vient d'être relue." : `Échec : ${e}`);
+		}
+		await refresh();
+		return ok;
+	}
 
-  function toggle(item: NoteItem) {
-    if (!opened) return;
-    return run(() => invoke("notes_set_done", { dir, file: opened.file, line: item.line, raw: item.raw, done: !item.done }));
-  }
+	// The Android back button walks the webview history: opening a group pushes an entry.
+	function openGroup(file: string) {
+		openFile = file;
+		history.pushState({ file }, "");
+		window.scrollTo(0, 0);
+	}
 
-  $effect(() => {
-    void refresh();
-    const onVisible = () => document.visibilityState === "visible" && void refresh();
-    document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  });
+	function back() {
+		if (history.state?.file) history.back();
+		else openFile = null;
+	}
+
+	async function createGroup() {
+		const title = newTitle.trim();
+		creating = false;
+		newTitle = "";
+		let file = "";
+		if (await run(async () => (file = await addNotes(dir, null, title, [])))) openGroup(file);
+	}
+
+	function openSettings() {
+		dirDraft = dir;
+		settingsOpen = true;
+	}
+
+	function saveSettings() {
+		dir = dirDraft.trim() || DEFAULT_DIR;
+		saveDir(dir);
+		settingsOpen = false;
+		openFile = null;
+		void refresh();
+	}
+
+	$effect(() => {
+		void refresh();
+		const onVisible = () => document.visibilityState === "visible" && void refresh();
+		const onPop = (e: PopStateEvent) => (openFile = e.state?.file ?? null);
+		document.addEventListener("visibilitychange", onVisible);
+		window.addEventListener("popstate", onPop);
+		return () => {
+			document.removeEventListener("visibilitychange", onVisible);
+			window.removeEventListener("popstate", onPop);
+		};
+	});
 </script>
 
 <main>
-  <h1>cairn-notes · spike</h1>
-  <label>Dossier <input bind:value={dir} /></label>
-  <button onclick={refresh}>Relire</button>
-
-  {#if listing}
-    <p class="ok">{listing.groups.length} groupe(s){listing.conflicts.length ? `, ${listing.conflicts.length} copie(s) en conflit` : ""}</p>
-    <ul>
-      {#each listing.groups as g (g.file)}
-        <li><button class="link" onclick={() => (openFile = g.file)}>{g.title}</button> <small>{g.date} · {g.items.filter((i) => !i.done).length} à traiter</small></li>
-      {/each}
-    </ul>
-  {:else if error}
-    <p>Autorisez « Accès à tous les fichiers » pour cairn-notes dans les paramètres Android, puis revenez.</p>
-  {/if}
-
-  {#if opened}
-    <h2>{opened.title}</h2>
-    <ul class="items">
-      {#each opened.items.filter((i) => !i.done) as item (item.raw)}
-        <li><button class="box" aria-label="Marquer comme traité" onclick={() => toggle(item)}></button> {item.text}{#if item.detail}<small> — {item.detail}</small>{/if}</li>
-      {/each}
-    </ul>
-    <form onsubmit={(e) => { e.preventDefault(); void append(); }}>
-      <input bind:value={point} placeholder="Un point" />
-      <button type="submit">Ajouter</button>
-    </form>
-  {/if}
-
-  {#if error}<p class="ko">{error}</p>{/if}
+	{#if unreadable}
+		<section class="blocked">
+			<h1>Notes</h1>
+			<p>Le dossier des notes est illisible :</p>
+			<code>{dir}</code>
+			<p class="why">{unreadable}</p>
+			<p>Autorisez « Accès à tous les fichiers » pour cairn-notes dans les paramètres Android, ou choisissez un autre dossier.</p>
+			<button onclick={refresh}>Réessayer</button>
+			<button onclick={openSettings}>Changer de dossier</button>
+		</section>
+	{:else if opened}
+		<GroupView group={opened} {dir} onback={back} {run} />
+	{:else if listing}
+		<GroupList {listing} onopen={openGroup} oncreate={() => (creating = true)} onsettings={openSettings} />
+	{/if}
 </main>
 
+{#if creating}
+	<Sheet title="Nouveau groupe" onclose={() => (creating = false)}>
+		<!-- svelte-ignore a11y_autofocus -->
+		<input
+			class="field"
+			placeholder="Daily, Point archi, Démo client..."
+			bind:value={newTitle}
+			autofocus
+			enterkeyhint="done"
+			onkeydown={(e) => e.key === "Enter" && void createGroup()}
+		/>
+		<p class="hint">Daté d'aujourd'hui. Sans titre, il s'appelle « Notes ».</p>
+		<div class="actions"><button class="primary" onclick={createGroup}>Créer</button></div>
+	</Sheet>
+{/if}
+
+{#if settingsOpen}
+	<Sheet title="Réglages" onclose={() => (settingsOpen = false)}>
+		<label class="label" for="dir">Dossier des notes</label>
+		<input id="dir" class="field" bind:value={dirDraft} />
+		<p class="hint">Le dossier que Syncthing partage avec Cairn. Par défaut : {DEFAULT_DIR}</p>
+		<div class="actions"><button class="primary" onclick={saveSettings}>Enregistrer</button></div>
+	</Sheet>
+{/if}
+
+{#if toast}<div class="toast" role="status">{toast}</div>{/if}
+
 <style>
-  :global(body) { margin: 0; font-family: system-ui, sans-serif; background: #161412; color: #eee; }
-  main { padding: calc(env(safe-area-inset-top) + 16px) 16px 32px; }
-  h1 { font-size: 18px; }
-  h2 { font-size: 15px; margin-top: 20px; }
-  label { display: block; font-size: 13px; margin-bottom: 8px; }
-  input { width: 100%; box-sizing: border-box; padding: 8px; font-size: 15px; background: #222; color: #eee; border: 1px solid #444; border-radius: 6px; }
-  button { margin-top: 6px; padding: 8px 12px; font-size: 14px; border-radius: 6px; border: 1px solid #555; background: #2a2622; color: #eee; }
-  .link { background: none; border: 0; color: #8ab4ff; padding: 4px 0; text-align: left; }
-  pre { white-space: pre-wrap; font-size: 12px; background: #1f1c19; padding: 10px; border-radius: 6px; }
-  .ok { color: #7fd17f; }
-  .ko { color: #ff8a80; }
-  ul { padding-left: 18px; }
-  .items { list-style: none; padding: 0; }
-  .items li { display: flex; gap: 8px; align-items: baseline; padding: 6px 0; }
-  .box { flex: none; width: 18px; height: 18px; padding: 0; margin: 0; border-radius: 50%; }
-  form { display: flex; flex-direction: column; gap: 6px; }
+	:global(:root) {
+		color-scheme: light dark;
+		--bg-0: #faf8f5;
+		--bg-1: #ffffff;
+		--bg-2: #efebe5;
+		--fg-0: #1d1b18;
+		--fg-1: #2e2b27;
+		--fg-2: #6d665d;
+		--fg-3: #a39b90;
+		--line: #e4ded5;
+		--accent: #4f6bed;
+		--accent-bg: #e6ebfd;
+		--on-accent: #ffffff;
+		--danger: #d0453a;
+		--warn-bg: #fbeed3;
+		--warn-fg: #7a5410;
+	}
+	@media (prefers-color-scheme: dark) {
+		:global(:root) {
+			--bg-0: #161412;
+			--bg-1: #211e1b;
+			--bg-2: #2b2723;
+			--fg-0: #f2eee8;
+			--fg-1: #e2ddd5;
+			--fg-2: #a49c91;
+			--fg-3: #6f685f;
+			--line: #2f2b27;
+			--accent: #7d93ff;
+			--accent-bg: #262c45;
+			--on-accent: #10131f;
+			--danger: #ff6b5e;
+			--warn-bg: #3b2f17;
+			--warn-fg: #f4cf85;
+		}
+	}
+	:global(body) {
+		margin: 0;
+		min-height: 100vh;
+		font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+		background: var(--bg-0);
+		color: var(--fg-0);
+		-webkit-tap-highlight-color: transparent;
+	}
+	main {
+		min-height: 100vh;
+		display: flex;
+		flex-direction: column;
+	}
+	.blocked {
+		padding: calc(env(safe-area-inset-top) + 24px) 22px;
+	}
+	.blocked code {
+		display: block;
+		margin: 6px 0 12px;
+		font-size: 13px;
+		overflow-wrap: anywhere;
+	}
+	.blocked .why {
+		font-size: 13px;
+		color: var(--danger);
+	}
+	.blocked button {
+		margin: 8px 8px 0 0;
+		padding: 10px 14px;
+		font: inherit;
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		background: var(--bg-1);
+		color: inherit;
+	}
+	.field {
+		width: 100%;
+		box-sizing: border-box;
+		padding: 11px 12px;
+		font: inherit;
+		font-size: 16px;
+		border: 1px solid var(--line);
+		border-radius: 10px;
+		background: var(--bg-0);
+		color: inherit;
+		outline: none;
+	}
+	.field:focus {
+		border-color: var(--accent);
+	}
+	.label {
+		display: block;
+		margin-bottom: 6px;
+		font-size: 13px;
+		color: var(--fg-2);
+	}
+	.hint {
+		margin: 6px 0 0;
+		font-size: 12px;
+		color: var(--fg-2);
+		overflow-wrap: anywhere;
+	}
+	.actions {
+		display: flex;
+		justify-content: flex-end;
+		margin-top: 16px;
+	}
+	.primary {
+		padding: 11px 18px;
+		font: inherit;
+		font-size: 15px;
+		font-weight: 600;
+		border: 0;
+		border-radius: 10px;
+		background: var(--accent);
+		color: var(--on-accent);
+	}
+	.toast {
+		position: fixed;
+		left: 16px;
+		right: 16px;
+		bottom: calc(env(safe-area-inset-bottom) + 84px);
+		z-index: 40;
+		padding: 12px 14px;
+		font-size: 14px;
+		border-radius: 12px;
+		background: var(--fg-0);
+		color: var(--bg-0);
+		box-shadow: 0 6px 18px rgb(0 0 0 / 0.3);
+	}
 </style>
